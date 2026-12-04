@@ -62,7 +62,7 @@ module OpenCensus
 
             dd_span[:metrics][DATADOG_SAMPLING_PRIORITY_KEY] = ::Datadog::Tracing::Sampling::Ext::Priority::AUTO_KEEP
 
-            convert_status(dd_span, span.status)
+            convert_status(dd_span, span.status, span.attributes['http.status_code'])
 
             span.attributes.each do |k, v|
               case v
@@ -93,11 +93,13 @@ module OpenCensus
 
           # @param dd_span [Hash] Datadog span hash to modify
           # @param status [OpenCensus::Trace::Status, nil] OpenCensus status
+          # @param http_status [Integer, nil] value of the `http.status_code` attribute.
+          #   HTTP 4xx is a client error, so it is not flagged as error (same as datadog gem's default for server spans).
           # @return [void]
-          def convert_status(dd_span, status)
+          def convert_status(dd_span, status, http_status = nil)
             status_key = STATUS_DESCRIPTION_KEY
             return if status.nil?
-            if status.code != 0 then
+            if status.code != 0 && !(400..499).cover?(http_status) then
               status_key = ::Datadog::Tracing::Metadata::Ext::Errors::TAG_MSG
               dd_span[:error] = 1
               code = status.code.to_i

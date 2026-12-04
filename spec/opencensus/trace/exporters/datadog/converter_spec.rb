@@ -101,6 +101,83 @@ describe OpenCensus::Trace::Exporters::Datadog::Converter do
       end
     end
 
+    context 'with http.status_code attribute' do
+      let(:error_key) { ::Datadog::Tracing::Metadata::Ext::Errors::TAG_MSG }
+
+      def http_span(code, message, http_status)
+        OpenCensus::Trace::Span.new(
+          trace_id, span_id,
+          OpenCensus::Trace::TruncatableString.new('test.operation'),
+          start_time, end_time,
+          kind: OpenCensus::Trace::Span::SERVER,
+          status: OpenCensus::Trace::Status.new(code, message),
+          attributes: { 'http.status_code' => http_status }
+        )
+      end
+
+      {
+        'NOT_FOUND (404)' => [5, 404],
+        'UNAUTHENTICATED (401)' => [16, 401],
+        'INVALID_ARGUMENT (400, lower bound)' => [3, 400],
+        'UNKNOWN (499, upper bound)' => [2, 499]
+      }.each do |name, (code, http_status)|
+        it "does not flag #{name} as error" do
+          result = converter.convert_span(http_span(code, '', http_status))
+
+          expect(result[:error]).to eq(0)
+          expect(result[:meta]).not_to have_key(error_key)
+          expect(result[:metrics]['http.status_code']).to eq(http_status)
+        end
+      end
+
+      it 'keeps status message as description for 4xx' do
+        result = converter.convert_span(http_span(5, 'no such record', 404))
+
+        expect(result[:error]).to eq(0)
+        expect(result[:meta]).not_to have_key(error_key)
+        expect(result[:meta]['opencensus.status_description']).to eq('no such record')
+      end
+
+      it 'still flags 5xx as error' do
+        result = converter.convert_span(http_span(2, '', 500))
+
+        expect(result[:error]).to eq(1)
+        expect(result[:meta][error_key]).to eq('unknown')
+      end
+
+      it 'still flags non-4xx statuses outside the range as error' do
+        result = converter.convert_span(http_span(2, '', 399))
+
+        expect(result[:error]).to eq(1)
+      end
+
+      it 'still flags error status without http.status_code (e.g. gRPC)' do
+        result = converter.convert_span(
+          OpenCensus::Trace::Span.new(
+            trace_id, span_id,
+            OpenCensus::Trace::TruncatableString.new('grpc.call'),
+            start_time, end_time,
+            kind: OpenCensus::Trace::Span::SERVER,
+            status: OpenCensus::Trace::Status.new(13, ''),
+            attributes: { 'rpc.method' => OpenCensus::Trace::TruncatableString.new('Get') }
+          )
+        )
+
+        expect(result[:error]).to eq(1)
+        expect(result[:meta][error_key]).to eq('internal')
+      end
+
+      it 'does not raise and keeps error flag when http.status_code is not an Integer' do
+        [OpenCensus::Trace::TruncatableString.new('404'), '404', nil].each do |value|
+          result = nil
+          expect { result = converter.convert_span(http_span(5, '', value)) }.not_to raise_error
+
+          expect(result[:error]).to eq(1)
+          expect(result[:meta][error_key]).to eq('not_found')
+        end
+      end
+    end
+
     context 'with attributes' do
       it 'maps Integer attributes to metrics' do
         span_with_attrs = OpenCensus::Trace::Span.new(
